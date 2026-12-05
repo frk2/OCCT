@@ -25,65 +25,67 @@
 // code is involved and which license requirement needs to be resolved.
 
 #include <BOPAlgo_PaveFiller.hxx>
+
 #include <Bnd_Box.hxx>
+#include <Bnd_Tools.hxx>
 #include <BOPAlgo_Alerts.hxx>
 #include <BOPAlgo_SectionAttribute.hxx>
 #include <BOPAlgo_Tools.hxx>
 #include <BOPDS_CoupleOfPaveBlocks.hxx>
 #include <BOPDS_Curve.hxx>
-#include <NCollection_DataMap.hxx>
-#include <BOPDS_PaveBlock.hxx>
-#include <Standard_Handle.hxx>
 #include <BOPDS_DS.hxx>
 #include <BOPDS_FaceInfo.hxx>
 #include <BOPDS_Interf.hxx>
 #include <BOPDS_Iterator.hxx>
-#include <NCollection_List.hxx>
 #include <BOPDS_Pave.hxx>
-#include <NCollection_Map.hxx>
+#include <BOPDS_PaveBlock.hxx>
 #include <BOPDS_Point.hxx>
 #include <BOPDS_ShapeInfo.hxx>
-#include <NCollection_DynamicArray.hxx>
 #include <BOPTools_AlgoTools.hxx>
 #include <BOPTools_AlgoTools3D.hxx>
 #include <BOPTools_BoxSelector.hxx>
 #include <BOPTools_Parallel.hxx>
-#include <Bnd_Tools.hxx>
 #include <BRep_Builder.hxx>
 #include <BRep_TEdge.hxx>
 #include <BRep_Tool.hxx>
 #include <BRepBndLib.hxx>
 #include <BRepLib.hxx>
 #include <BRepTools.hxx>
+#include <Geom2d_Curve.hxx>
 #include <Geom_Curve.hxx>
+#include <Geom_OffsetSurface.hxx>
 #include <Geom_Plane.hxx>
 #include <Geom_RectangularTrimmedSurface.hxx>
-#include <Geom_OffsetSurface.hxx>
-#include <Geom2d_Curve.hxx>
 #include <GeomAPI_ProjectPointOnCurve.hxx>
 #include <GeomAPI_ProjectPointOnSurf.hxx>
 #include <gp_Pnt.hxx>
 #include <IntSurf_PntOn2S.hxx>
-#include <Standard_ErrorHandler.hxx>
 #include <IntTools.hxx>
 #include <IntTools_Context.hxx>
 #include <IntTools_Curve.hxx>
 #include <IntTools_EdgeFace.hxx>
 #include <IntTools_FaceFace.hxx>
 #include <IntTools_PntOn2Faces.hxx>
-#include <NCollection_Sequence.hxx>
 #include <IntTools_Tools.hxx>
+#include <NCollection_DataMap.hxx>
+#include <NCollection_DynamicArray.hxx>
 #include <NCollection_IncAllocator.hxx>
+#include <NCollection_List.hxx>
+#include <NCollection_Map.hxx>
+#include <NCollection_Sequence.hxx>
 #include <Precision.hxx>
+#include <Standard_ErrorHandler.hxx>
+#include <Standard_Handle.hxx>
 #include <Standard_Integer.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Compound.hxx>
 #include <TopoDS_Edge.hxx>
 #include <TopoDS_Face.hxx>
-#include <TopoDS_Vertex.hxx>
 #include <TopoDS_Shape.hxx>
+#include <TopoDS_Vertex.hxx>
 #include <TopTools_ShapeMapHasher.hxx>
+
 class BOPDS_PaveBlock;
 
 static double ToleranceFF(const BRepAdaptor_Surface& aBAS1, const BRepAdaptor_Surface& aBAS2);
@@ -1664,21 +1666,21 @@ void BOPAlgo_PaveFiller::PostTreatFF(
               (*pPBC)->SetPave2(aPaveR2);
               (*pPBC)->SetEdge(iE);
             }
-            //
+
+            // Keep an existing edge's pave parameters in its own parameter space.
             if (bOld)
             {
-              occ::handle<BOPDS_PaveBlock> aPBOld = *pPBC;
+              occ::handle<BOPDS_PaveBlock> anExistingPaveBlock = *pPBC;
               if (aPBRx != aPBx)
               {
-                // The parameters of the real pave block are the parameters on another edge.
-                // The pave block of the existing edge must keep the parameters on this edge.
-                aPBOld = new BOPDS_PaveBlock();
-                aPBOld->SetPave1(aPave[0]);
-                aPBOld->SetPave2(aPave[1]);
-                aPBOld->SetEdge(iE);
+                // The common block's representative is parameterized on a different edge.
+                anExistingPaveBlock = new BOPDS_PaveBlock();
+                anExistingPaveBlock->SetPave1(aPave[0]);
+                anExistingPaveBlock->SetPave2(aPave[1]);
+                anExistingPaveBlock->SetEdge(iE);
               }
-              aPBOld->SetOriginalEdge(aPB1->OriginalEdge());
-              aDMExEdges.ChangeFind(aPB1).Append(aPBOld);
+              anExistingPaveBlock->SetOriginalEdge(aPB1->OriginalEdge());
+              aDMExEdges.ChangeFind(aPB1).Append(anExistingPaveBlock);
             }
             else
             {
@@ -2285,26 +2287,28 @@ bool BOPAlgo_PaveFiller::IsExistingPaveBlock(
   return bFound;
 }
 
-//=================================================================================================
-
 namespace
 {
+//==================================================================================================
+
 //! Checks if the point is in the tolerance zone of a boundary edge of the face.
 bool isPointOnFaceBoundary(const gp_Pnt&                        thePoint,
                            const TopoDS_Face&                   theFace,
-                           const double                         theTol,
+                           const double                         theTolerance,
                            const occ::handle<IntTools_Context>& theContext)
 {
-  for (TopExp_Explorer anExp(theFace, TopAbs_EDGE); anExp.More(); anExp.Next())
+  for (TopExp_Explorer anExplorer(theFace, TopAbs_EDGE); anExplorer.More(); anExplorer.Next())
   {
-    const TopoDS_Edge& anEdge = TopoDS::Edge(anExp.Current());
+    const TopoDS_Edge& anEdge = TopoDS::Edge(anExplorer.Current());
     if (BRep_Tool::Degenerated(anEdge))
     {
       continue;
     }
-    double aT = 0., aDist = 0.;
-    if (theContext->ComputePE(thePoint, theTol + BRep_Tool::Tolerance(anEdge), anEdge, aT, aDist)
-        == 0)
+
+    const double aTolerance = theTolerance + BRep_Tool::Tolerance(anEdge);
+    double       aParameter = 0.0;
+    double       aDistance  = 0.0;
+    if (theContext->ComputePE(thePoint, aTolerance, anEdge, aParameter, aDistance) == 0)
     {
       return true;
     }
@@ -2312,19 +2316,18 @@ bool isPointOnFaceBoundary(const gp_Pnt&                        thePoint,
   return false;
 }
 
-//=================================================================================================
+//==================================================================================================
 
-//! Checks if the end point of a section curve belongs to the face.
-//! The 2D classification of the point uses the tolerance of the face only. A point which is
-//! on the boundary edge within the tolerance of the edge may be classified as OUT, e.g. when
-//! the p-curve of the edge deviates from the boundary of the surface. Such a point is ON the face.
+//! Checks whether the endpoint of a section curve belongs to the face or its boundary.
 bool isValidBoundPointForFace(const gp_Pnt&                        thePoint,
                               const TopoDS_Face&                   theFace,
-                              const double                         theTol,
+                              const double                         theTolerance,
                               const occ::handle<IntTools_Context>& theContext)
 {
-  return theContext->IsValidPointForFace(thePoint, theFace, theTol)
-         || isPointOnFaceBoundary(thePoint, theFace, theTol, theContext);
+  // The 2D classifier uses the face tolerance. A boundary p-curve can deviate from the
+  // surface bound by more than that tolerance while remaining within the edge tolerance.
+  return theContext->IsValidPointForFace(thePoint, theFace, theTolerance)
+         || isPointOnFaceBoundary(thePoint, theFace, theTolerance, theContext);
 }
 } // namespace
 
@@ -2383,66 +2386,64 @@ static void getBoundPaves(const BOPDS_DS* theDS, const BOPDS_Curve& theNC, int t
 
 //=================================================================================================
 
-void BOPAlgo_PaveFiller::PutBoundPaveOnCurve(const TopoDS_Face&     aF1,
-                                             const TopoDS_Face&     aF2,
-                                             BOPDS_Curve&           aNC,
-                                             NCollection_List<int>& aLVB)
+void BOPAlgo_PaveFiller::PutBoundPaveOnCurve(const TopoDS_Face&     theF1,
+                                             const TopoDS_Face&     theF2,
+                                             BOPDS_Curve&           theNC,
+                                             NCollection_List<int>& theLBV)
 {
-  const IntTools_Curve& aIC = aNC.Curve();
-  double                aT[2];
-  gp_Pnt                aP[2];
-  aIC.Bounds(aT[0], aT[1], aP[0], aP[1]);
-  double                        aTolR3D = std::max(aNC.Tolerance(), aNC.TangentialTolerance());
-  occ::handle<BOPDS_PaveBlock>& aPB     = aNC.ChangePaveBlock1();
+  const int             aNbEndpoints              = 2;
+  const IntTools_Curve& aCurve                    = theNC.Curve();
+  double                aParameters[aNbEndpoints] = {};
+  gp_Pnt                aPoints[aNbEndpoints];
+  aCurve.Bounds(aParameters[0], aParameters[1], aPoints[0], aPoints[1]);
+  const double aCurveTolerance = std::max(theNC.Tolerance(), theNC.TangentialTolerance());
+  occ::handle<BOPDS_PaveBlock>& aPaveBlock = theNC.ChangePaveBlock1();
   // Get numbers of vertices assigned to the ends of the curve
-  int aBndNV[2];
-  getBoundPaves(myDS, aNC, aBndNV);
-  //
-  double aTolVnew = Precision::Confusion();
-  bool   isClosed = aP[1].IsEqual(aP[0], aTolVnew);
-  if (isClosed && (aBndNV[0] > 0 || aBndNV[1] > 0))
+  int aBoundVertexIndices[aNbEndpoints] = {};
+  getBoundPaves(myDS, theNC, aBoundVertexIndices);
+
+  const bool isClosed = aPoints[1].IsEqual(aPoints[0], Precision::Confusion());
+  if (isClosed && (aBoundVertexIndices[0] > 0 || aBoundVertexIndices[1] > 0))
   {
     return;
   }
 
-  for (int j = 0; j < 2; ++j)
+  for (int anEndIndex = 0; anEndIndex < aNbEndpoints; ++anEndIndex)
   {
-    if (aBndNV[j] < 0)
+    if (aBoundVertexIndices[anEndIndex] >= 0 || (anEndIndex != 0 && isClosed))
     {
-      // no vertex on this end
-      if (j && isClosed)
-      {
-        // if curve is closed, process only one bound
-        continue;
-      }
-      bool bVF = isValidBoundPointForFace(aP[j], aF1, aTolR3D, myContext)
-                 && isValidBoundPointForFace(aP[j], aF2, aTolR3D, myContext);
-      if (!bVF)
-      {
-        continue;
-      }
-      TopoDS_Vertex aVn;
-      BOPTools_AlgoTools::MakeNewVertex(aP[j], aTolR3D, aVn);
-      BOPTools_AlgoTools::UpdateVertex(aIC, aT[j], aVn);
-      aTolVnew = BRep_Tool::Tolerance(aVn);
-
-      BOPDS_ShapeInfo aSIVn;
-      aSIVn.SetShapeType(TopAbs_VERTEX);
-      aSIVn.SetShape(aVn);
-
-      Bnd_Box& aBox = aSIVn.ChangeBox();
-      BRepBndLib::Add(aVn, aBox);
-      aBox.SetGap(aBox.GetGap() + Precision::Confusion());
-
-      int nVn = myDS->Append(aSIVn);
-
-      BOPDS_Pave aPn;
-      aPn.SetIndex(nVn);
-      aPn.SetParameter(aT[j]);
-      aPB->AppendExtPave(aPn);
-
-      aLVB.Append(nVn);
+      // Skip existing vertices and process only one endpoint of a closed curve.
+      continue;
     }
+
+    const gp_Pnt& anEndPoint = aPoints[anEndIndex];
+    if (!isValidBoundPointForFace(anEndPoint, theF1, aCurveTolerance, myContext)
+        || !isValidBoundPointForFace(anEndPoint, theF2, aCurveTolerance, myContext))
+    {
+      continue;
+    }
+
+    // Build the endpoint vertex and register its pave on the section curve.
+    TopoDS_Vertex aNewVertex;
+    BOPTools_AlgoTools::MakeNewVertex(anEndPoint, aCurveTolerance, aNewVertex);
+    BOPTools_AlgoTools::UpdateVertex(aCurve, aParameters[anEndIndex], aNewVertex);
+
+    BOPDS_ShapeInfo aVertexInfo;
+    aVertexInfo.SetShapeType(TopAbs_VERTEX);
+    aVertexInfo.SetShape(aNewVertex);
+
+    Bnd_Box& aBox = aVertexInfo.ChangeBox();
+    BRepBndLib::Add(aNewVertex, aBox);
+    aBox.SetGap(aBox.GetGap() + Precision::Confusion());
+
+    const int aNewVertexIndex = myDS->Append(aVertexInfo);
+
+    BOPDS_Pave aPave;
+    aPave.SetIndex(aNewVertexIndex);
+    aPave.SetParameter(aParameters[anEndIndex]);
+    aPaveBlock->AppendExtPave(aPave);
+
+    theLBV.Append(aNewVertexIndex);
   }
 }
 
