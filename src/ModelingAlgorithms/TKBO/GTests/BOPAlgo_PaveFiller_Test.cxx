@@ -25,6 +25,8 @@
 #include <BOPTools_AlgoTools.hxx>
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
+#include <BRepAlgoAPI_Common.hxx>
+#include <BRepAlgoAPI_Cut.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepAlgoAPI_Section.hxx>
 #include <BRepAlgoAPI_Splitter.hxx>
@@ -42,6 +44,7 @@
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeCone.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
+#include <BRepPrimAPI_MakePrism.hxx>
 #include <GCE2d_MakeSegment.hxx>
 #include <Geom2d_Curve.hxx>
 #include <Geom2d_Line.hxx>
@@ -866,4 +869,158 @@ TEST_F(BOPAlgo_PaveFillerTest, Split_SharedBoundaryEdge_KeepsEdgeParameters)
   EXPECT_GE(countSubShapes(aResult, TopAbs_FACE), aMinSplitFaces);
   EXPECT_FALSE(hasWarnings);
   EXPECT_TRUE(BRepCheck_Analyzer(aResult).IsValid());
+}
+
+//==================================================================================================
+
+namespace
+{
+constexpr double THE_TUBE_OUTER_RADIUS = 15.875;
+constexpr double THE_TUBE_INNER_RADIUS = 12.827;
+constexpr double THE_CROSS_TUBE_RADIUS = 15.875;
+constexpr double THE_TUBE_LEAN_DEGREES = 18.55;
+// Overlap of the coped tube with the cross tube at contact, by a fine ray-casting integration
+constexpr double THE_COPE_OVERLAP_VOLUME    = 17.1;
+constexpr double THE_COPE_OVERLAP_TOLERANCE = 0.2;
+
+//==================================================================================================
+
+//! Makes an edge on the periodic curve interpolating the closed loop of points.
+TopoDS_Edge makeClosedInterpolation(const occ::handle<NCollection_HArray1<gp_Pnt>>& thePoints)
+{
+  const int                                      aNbPoints = thePoints->Length();
+  const occ::handle<NCollection_HArray1<double>> aParameters =
+    new NCollection_HArray1<double>(1, aNbPoints + 1);
+  for (int aPoint = 0; aPoint <= aNbPoints; ++aPoint)
+  {
+    aParameters->SetValue(aPoint + 1, 2.0 * THE_PI * aPoint / aNbPoints);
+  }
+  const double        anInterpolationTolerance = 1.e-9;
+  GeomAPI_Interpolate anInterpolation(thePoints, aParameters, true, anInterpolationTolerance);
+  anInterpolation.Perform();
+  return BRepBuilderAPI_MakeEdge(anInterpolation.Curve()).Edge();
+}
+
+//==================================================================================================
+
+//! Makes a round tube leaning onto a cross tube whose axis is X, coped square to its wall by
+//! a ruled B-spline slab through theNbPoints points of each wall edge. The bore edge of the
+//! cope is on the cylinder of radius THE_CROSS_TUBE_RADIUS around X.
+TopoDS_Shape makeCopedTube(const int theNbPoints)
+{
+  const double aLean = THE_TUBE_LEAN_DEGREES * THE_PI / 180.0;
+  // Direction down the tube, towards the cross tube
+  const gp_XYZ aDown(-std::sin(aLean), 0.0, -std::cos(aLean));
+  // A point on the tube axis above the axis of the cross tube
+  const gp_XYZ aBase = aDown * -30.0;
+
+  const double       aTubeLength = 160.0;
+  const gp_Ax2       aTubeAxis(gp_Pnt(aBase - aDown * 120.0), gp_Dir(aDown));
+  const TopoDS_Shape aTube =
+    BRepAlgoAPI_Cut(BRepPrimAPI_MakeCylinder(aTubeAxis, THE_TUBE_OUTER_RADIUS, aTubeLength).Shape(),
+                    BRepPrimAPI_MakeCylinder(aTubeAxis, THE_TUBE_INNER_RADIUS, aTubeLength).Shape())
+      .Shape();
+
+  // The edges of the slab are beyond both walls of the tube.
+  const double aSlabInnerRadius = 11.0;
+  const double aSlabOuterRadius = 17.0;
+  const gp_XYZ aRadialY(0.0, 1.0, 0.0);
+  gp_XYZ       aRadialX = aRadialY.Crossed(aDown);
+  aRadialX.Normalize();
+  const occ::handle<NCollection_HArray1<gp_Pnt>> anInnerPoints =
+    new NCollection_HArray1<gp_Pnt>(1, theNbPoints);
+  const occ::handle<NCollection_HArray1<gp_Pnt>> anOuterPoints =
+    new NCollection_HArray1<gp_Pnt>(1, theNbPoints);
+  for (int aPoint = 0; aPoint < theNbPoints; ++aPoint)
+  {
+    const double anAngle = 2.0 * THE_PI * aPoint / theNbPoints;
+    const gp_XYZ aRadial = aRadialX * std::cos(anAngle) + aRadialY * std::sin(anAngle);
+    // The axial position where the bore meets the cross tube
+    const double aY = THE_TUBE_INNER_RADIUS * aRadial.Y();
+    const double aZ = std::sqrt(THE_CROSS_TUBE_RADIUS * THE_CROSS_TUBE_RADIUS - aY * aY);
+    const gp_XYZ aCenter =
+      aBase + aDown * ((aZ - aBase.Z() - THE_TUBE_INNER_RADIUS * aRadial.Z()) / aDown.Z());
+    anInnerPoints->SetValue(aPoint + 1, gp_Pnt(aCenter + aRadial * aSlabInnerRadius));
+    anOuterPoints->SetValue(aPoint + 1, gp_Pnt(aCenter + aRadial * aSlabOuterRadius));
+  }
+  const TopoDS_Face aCope =
+    BRepFill::Face(makeClosedInterpolation(anInnerPoints), makeClosedInterpolation(anOuterPoints));
+  const double       aSlabHeight = 40.0;
+  const TopoDS_Shape aSlab = BRepPrimAPI_MakePrism(aCope, gp_Vec(aDown * aSlabHeight)).Shape();
+
+  // Keep the long part of the tube.
+  const TopoDS_Shape aCut = BRepAlgoAPI_Cut(aTube, aSlab).Shape();
+  TopoDS_Shape       aCopedTube;
+  double             aMaxVolume = 0.0;
+  for (TopExp_Explorer anExplorer(aCut, TopAbs_SOLID); anExplorer.More(); anExplorer.Next())
+  {
+    GProp_GProps aProps;
+    BRepGProp::VolumeProperties(anExplorer.Current(), aProps);
+    if (aProps.Mass() > aMaxVolume)
+    {
+      aMaxVolume = aProps.Mass();
+      aCopedTube = anExplorer.Current();
+    }
+  }
+  return aCopedTube;
+}
+
+//==================================================================================================
+
+//! Makes the hollow cross tube along X, with the bore of the coped tube, moved by theOffset in Z.
+TopoDS_Shape makeCrossTube(const double theOffset)
+{
+  const double aLength = 200.0;
+  const gp_Ax2 anAxis(gp_Pnt(-aLength / 2, 0.0, theOffset), gp_Dir(1.0, 0.0, 0.0));
+  return BRepAlgoAPI_Cut(BRepPrimAPI_MakeCylinder(anAxis, THE_CROSS_TUBE_RADIUS, aLength).Shape(),
+                         BRepPrimAPI_MakeCylinder(anAxis, THE_TUBE_INNER_RADIUS, aLength).Shape())
+    .Shape();
+}
+
+//==================================================================================================
+
+//! Checks the common part of the coped tube with the cross tube.
+void checkCopeOverlap(const TopoDS_Shape& theCopedTube, const double theOffset)
+{
+  SCOPED_TRACE(theOffset);
+  BRepAlgoAPI_Common aCommon(theCopedTube, makeCrossTube(theOffset));
+  ASSERT_TRUE(aCommon.IsDone());
+
+  GProp_GProps aProps;
+  const double aVolumeTolerance = 1.e-6;
+  BRepGProp::VolumeProperties(aCommon.Shape(), aProps, aVolumeTolerance);
+  EXPECT_NEAR(aProps.Mass(), THE_COPE_OVERLAP_VOLUME, THE_COPE_OVERLAP_TOLERANCE);
+  EXPECT_TRUE(BRepCheck_Analyzer(aCommon.Shape()).IsValid());
+}
+} // namespace
+
+//==================================================================================================
+
+// The bore edge of the cope lies on the cross tube within its tolerance, and the cope face is
+// tangent to the cross tube where the curve crossing the cope reaches the bore edge. The
+// intersection continues that curve along the bore edge. Its crossing part must be kept.
+TEST_F(BOPAlgo_PaveFillerTest, Common_CopeBoreEdgeOnCylinder_KeepsCrossingCurve)
+{
+  const int          aNbCopePoints = 180;
+  const TopoDS_Shape aCopedTube    = makeCopedTube(aNbCopePoints);
+  ASSERT_FALSE(aCopedTube.IsNull());
+  ASSERT_TRUE(BRepCheck_Analyzer(aCopedTube).IsValid());
+
+  checkCopeOverlap(aCopedTube, 0.0);
+}
+
+//==================================================================================================
+
+// The same cope with the cross tube moved by up to 1.e-6 off the exact contact, on a finer cope
+// whose bore edge follows the cross tube more closely. A Boolean operation may change the
+// tolerances of its arguments, so each offset takes new shapes.
+TEST_F(BOPAlgo_PaveFillerTest, Common_CopeBoreEdgeNearCylinder_KeepsCrossingCurve)
+{
+  const int aNbCopePoints = 360;
+  for (const double anOffset : {-1.e-6, 0.0, 1.e-7, 1.e-6})
+  {
+    const TopoDS_Shape aCopedTube = makeCopedTube(aNbCopePoints);
+    ASSERT_FALSE(aCopedTube.IsNull());
+    checkCopeOverlap(aCopedTube, anOffset);
+  }
 }
