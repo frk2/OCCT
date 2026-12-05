@@ -895,7 +895,7 @@ TopoDS_Edge makeClosedInterpolation(const occ::handle<NCollection_HArray1<gp_Pnt
   {
     aParameters->SetValue(aPoint + 1, 2.0 * THE_PI * aPoint / aNbPoints);
   }
-  const double        anInterpolationTolerance = 1.e-9;
+  constexpr double    anInterpolationTolerance = 1.e-9;
   GeomAPI_Interpolate anInterpolation(thePoints, aParameters, true, anInterpolationTolerance);
   anInterpolation.Perform();
   return BRepBuilderAPI_MakeEdge(anInterpolation.Curve()).Edge();
@@ -914,7 +914,7 @@ TopoDS_Shape makeCopedTube(const int theNbPoints)
   // A point on the tube axis above the axis of the cross tube
   const gp_XYZ aBase = aDown * -30.0;
 
-  const double       aTubeLength = 160.0;
+  constexpr double   aTubeLength = 160.0;
   const gp_Ax2       aTubeAxis(gp_Pnt(aBase - aDown * 120.0), gp_Dir(aDown));
   const TopoDS_Shape aTube =
     BRepAlgoAPI_Cut(BRepPrimAPI_MakeCylinder(aTubeAxis, THE_TUBE_OUTER_RADIUS, aTubeLength).Shape(),
@@ -922,10 +922,10 @@ TopoDS_Shape makeCopedTube(const int theNbPoints)
       .Shape();
 
   // The edges of the slab are beyond both walls of the tube.
-  const double aSlabInnerRadius = 11.0;
-  const double aSlabOuterRadius = 17.0;
-  const gp_XYZ aRadialY(0.0, 1.0, 0.0);
-  gp_XYZ       aRadialX = aRadialY.Crossed(aDown);
+  constexpr double aSlabInnerRadius = 11.0;
+  constexpr double aSlabOuterRadius = 17.0;
+  const gp_XYZ     aRadialY(0.0, 1.0, 0.0);
+  gp_XYZ           aRadialX = aRadialY.Crossed(aDown);
   aRadialX.Normalize();
   const occ::handle<NCollection_HArray1<gp_Pnt>> anInnerPoints =
     new NCollection_HArray1<gp_Pnt>(1, theNbPoints);
@@ -945,7 +945,7 @@ TopoDS_Shape makeCopedTube(const int theNbPoints)
   }
   const TopoDS_Face aCope =
     BRepFill::Face(makeClosedInterpolation(anInnerPoints), makeClosedInterpolation(anOuterPoints));
-  const double       aSlabHeight = 40.0;
+  constexpr double   aSlabHeight = 40.0;
   const TopoDS_Shape aSlab = BRepPrimAPI_MakePrism(aCope, gp_Vec(aDown * aSlabHeight)).Shape();
 
   // Keep the long part of the tube.
@@ -970,8 +970,8 @@ TopoDS_Shape makeCopedTube(const int theNbPoints)
 //! Makes the hollow cross tube along X, with the bore of the coped tube, moved by theOffset in Z.
 TopoDS_Shape makeCrossTube(const double theOffset)
 {
-  const double aLength = 200.0;
-  const gp_Ax2 anAxis(gp_Pnt(-aLength / 2, 0.0, theOffset), gp_Dir(1.0, 0.0, 0.0));
+  constexpr double aLength = 200.0;
+  const gp_Ax2     anAxis(gp_Pnt(-aLength / 2, 0.0, theOffset), gp_Dir(1.0, 0.0, 0.0));
   return BRepAlgoAPI_Cut(BRepPrimAPI_MakeCylinder(anAxis, THE_CROSS_TUBE_RADIUS, aLength).Shape(),
                          BRepPrimAPI_MakeCylinder(anAxis, THE_TUBE_INNER_RADIUS, aLength).Shape())
     .Shape();
@@ -986,8 +986,8 @@ void checkCopeOverlap(const TopoDS_Shape& theCopedTube, const double theOffset)
   BRepAlgoAPI_Common aCommon(theCopedTube, makeCrossTube(theOffset));
   ASSERT_TRUE(aCommon.IsDone());
 
-  GProp_GProps aProps;
-  const double aVolumeTolerance = 1.e-6;
+  GProp_GProps     aProps;
+  constexpr double aVolumeTolerance = 1.e-6;
   BRepGProp::VolumeProperties(aCommon.Shape(), aProps, aVolumeTolerance);
   EXPECT_NEAR(aProps.Mass(), THE_COPE_OVERLAP_VOLUME, THE_COPE_OVERLAP_TOLERANCE);
   EXPECT_TRUE(BRepCheck_Analyzer(aCommon.Shape()).IsValid());
@@ -1001,7 +1001,7 @@ void checkCopeOverlap(const TopoDS_Shape& theCopedTube, const double theOffset)
 // intersection continues that curve along the bore edge. Its crossing part must be kept.
 TEST_F(BOPAlgo_PaveFillerTest, Common_CopeBoreEdgeOnCylinder_KeepsCrossingCurve)
 {
-  const int          aNbCopePoints = 180;
+  constexpr int      aNbCopePoints = 180;
   const TopoDS_Shape aCopedTube    = makeCopedTube(aNbCopePoints);
   ASSERT_FALSE(aCopedTube.IsNull());
   ASSERT_TRUE(BRepCheck_Analyzer(aCopedTube).IsValid());
@@ -1016,7 +1016,7 @@ TEST_F(BOPAlgo_PaveFillerTest, Common_CopeBoreEdgeOnCylinder_KeepsCrossingCurve)
 // operation may change the tolerances of its arguments, so each offset takes new shapes.
 TEST_F(BOPAlgo_PaveFillerTest, Common_CopeBoreEdgeNearCylinder_KeepsCrossingCurve)
 {
-  const int aNbCopePoints = 360;
+  constexpr int aNbCopePoints = 360;
   for (const double anOffset : {1.e-7, 1.e-6})
   {
     const TopoDS_Shape aCopedTube = makeCopedTube(aNbCopePoints);

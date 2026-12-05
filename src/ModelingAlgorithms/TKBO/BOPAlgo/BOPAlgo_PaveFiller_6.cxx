@@ -60,9 +60,12 @@
 #include <Geom_OffsetSurface.hxx>
 #include <Geom_Plane.hxx>
 #include <Geom_RectangularTrimmedSurface.hxx>
+#include <GeomAdaptor_Curve.hxx>
 #include <GeomAPI_ProjectPointOnCurve.hxx>
 #include <GeomAPI_ProjectPointOnSurf.hxx>
+#include <gp_Dir.hxx>
 #include <gp_Pnt.hxx>
+#include <gp_Vec.hxx>
 #include <IntSurf_PntOn2S.hxx>
 #include <IntTools.hxx>
 #include <IntTools_Context.hxx>
@@ -71,9 +74,11 @@
 #include <IntTools_FaceFace.hxx>
 #include <IntTools_PntOn2Faces.hxx>
 #include <IntTools_Tools.hxx>
+#include <NCollection_Array1.hxx>
 #include <NCollection_DataMap.hxx>
 #include <NCollection_DynamicArray.hxx>
 #include <NCollection_IncAllocator.hxx>
+#include <NCollection_LinearVector.hxx>
 #include <NCollection_List.hxx>
 #include <NCollection_Map.hxx>
 #include <NCollection_Sequence.hxx>
@@ -89,6 +94,8 @@
 #include <TopoDS_Shape.hxx>
 #include <TopoDS_Vertex.hxx>
 #include <TopTools_ShapeMapHasher.hxx>
+
+#include <algorithm>
 
 class BOPDS_PaveBlock;
 
@@ -662,29 +669,36 @@ static void UpdateSavedTolerance(BOPDS_DS* const&                  theDS,
 
 namespace
 {
+//! Point of a section curve where it leaves the edges lying on both faces.
+struct SplitPoint
+{
+  double Parameter; //!< parameter on the section curve
+  double Distance;  //!< distance from the curve at the parameter to the edges
+};
+
 //==================================================================================================
 
 //! Checks if the curve runs along one of the edges at the parameter: the point is within
 //! the tolerance of the edge, and the tangents are parallel. theDistance is the distance
 //! from the point to that edge.
-bool isCurveAlongEdges(const GeomAdaptor_Curve&             theCurve,
-                       const double                         theParameter,
-                       const NCollection_List<TopoDS_Edge>& theEdges,
-                       const double                         theTolerance,
-                       const occ::handle<IntTools_Context>& theContext,
-                       double&                              theDistance)
+bool isCurveAlongEdges(const GeomAdaptor_Curve&                                        theCurve,
+                       const double                                                    theParameter,
+                       const NCollection_LinearVector<occ::handle<BRepAdaptor_Curve>>& theEdges,
+                       const double                                                    theTolerance,
+                       const occ::handle<IntTools_Context>&                            theContext,
+                       double&                                                         theDistance)
 {
   // Same criterion as for the coincidence of a section curve with an existing edge
-  const double aMinCos = 0.9063;
-  gp_Pnt       aPoint;
-  gp_Vec       aTangent;
-  theCurve.D1(theParameter, aPoint, aTangent);
+  constexpr double aMinCos      = 0.9063;
+  const auto [aPoint, aTangent] = theCurve.EvalD1(theParameter);
   if (aTangent.SquareMagnitude() < gp::Resolution())
   {
     return false;
   }
-  for (const TopoDS_Edge& anEdge : theEdges)
+  const gp_Dir aDirection(aTangent);
+  for (const occ::handle<BRepAdaptor_Curve>& anEdgeCurve : theEdges)
   {
+    const TopoDS_Edge& anEdge = anEdgeCurve->Edge();
     // The tolerance of the edge counts up to the curve's tolerance: within a much larger
     // tolerance of the edge, a curve touching the edge would seem to run along it.
     const double aTolerance = theTolerance + std::min(BRep_Tool::Tolerance(anEdge), theTolerance);
@@ -694,11 +708,9 @@ bool isCurveAlongEdges(const GeomAdaptor_Curve&             theCurve,
     {
       continue;
     }
-    gp_Pnt anEdgePoint;
-    gp_Vec anEdgeTangent;
-    BRepAdaptor_Curve(anEdge).D1(aParameter, anEdgePoint, anEdgeTangent);
+    const gp_Vec anEdgeTangent = anEdgeCurve->EvalD1(aParameter).D1;
     if (anEdgeTangent.SquareMagnitude() > gp::Resolution()
-        && std::abs(aTangent.Normalized().Dot(anEdgeTangent.Normalized())) >= aMinCos)
+        && std::abs(aDirection.Dot(gp_Dir(anEdgeTangent))) >= aMinCos)
     {
       theDistance = aDistance;
       return true;
@@ -755,15 +767,15 @@ void splitBlocksRunningAlongEdges(
   const occ::handle<Geom_BSplineCurve> aBSpline = occ::down_cast<Geom_BSplineCurve>(aIC.Curve());
   GeomAdaptor_Curve                    aCurveAdaptor(aIC.Curve());
   const double                         aTolParameter     = aCurveAdaptor.Resolution(aTolR3D);
-  const int                            aNbSpanSamples    = 4;
-  const int                            aNbUniformSamples = 100;
-  const int                            aMaxBisections    = 60;
+  constexpr int                        aNbSpanSamples    = 4;
+  constexpr int                        aNbUniformSamples = 100;
+  constexpr int                        aMaxBisections    = 60;
   // Part of the block's length that the curve must run along the edges for the block to be split
-  const double aMinRunRatio = 0.75;
+  constexpr double aMinRunRatio = 0.75;
 
-  // Parameters of the splits and the distances from them to the edges
-  NCollection_List<double> aSplitParameters;
-  NCollection_List<double> aSplitDistances;
+  NCollection_LinearVector<SplitPoint>                     aSplits;
+  NCollection_LinearVector<occ::handle<BRepAdaptor_Curve>> anEdges;
+  NCollection_LinearVector<double>                         aSamples;
   for (int aBlockIndex = aPaves.Lower(); aBlockIndex < aPaves.Upper(); ++aBlockIndex)
   {
     int    nV1 = -1, nV2 = -1;
@@ -785,10 +797,11 @@ void splitBlocksRunningAlongEdges(
     {
       continue;
     }
-    NCollection_List<TopoDS_Edge> anEdges;
+    anEdges.Clear();
     for (const int anIndex : aSelector.Indices())
     {
-      anEdges.Append(TopoDS::Edge(theDS->Shape(theMPBOnIn(anIndex)->Edge())));
+      anEdges.Append(
+        new BRepAdaptor_Curve(TopoDS::Edge(theDS->Shape(theMPBOnIn(anIndex)->Edge()))));
     }
     if (anEdges.IsEmpty())
     {
@@ -796,7 +809,7 @@ void splitBlocksRunningAlongEdges(
     }
 
     // Sample parameters of the block
-    NCollection_Sequence<double> aSamples;
+    aSamples.Clear();
     aSamples.Append(aT1);
     if (!aBSpline.IsNull())
     {
@@ -824,22 +837,18 @@ void splitBlocksRunningAlongEdges(
     aSamples.Append(aT2);
 
     // From each end of the block lying on the edges, find where the curve leaves them.
-    double    aBlockLength = -1.0;
-    const int aNbSamples   = aSamples.Length();
-    bool      hasRun[2]    = {false, false};
-    bool      isSplit[2]   = {false, false};
-    double    aTSplit[2] = {0.0, 0.0}, aDistSplit[2] = {0.0, 0.0};
+    double     aBlockLength = -1.0;
+    const int  aNbSamples   = static_cast<int>(aSamples.Size());
+    bool       hasRun[2]    = {false, false};
+    bool       isSplit[2]   = {false, false};
+    SplitPoint aSplit[2]    = {{0.0, 0.0}, {0.0, 0.0}};
     for (int anEnd = 0; anEnd < 2; ++anEnd)
     {
-      const int aStep       = anEnd == 0 ? 1 : -1;
-      const int aFirst      = anEnd == 0 ? aSamples.Lower() : aSamples.Upper();
-      double    aDistanceOn = 0.0;
-      if (!isCurveAlongEdges(aCurveAdaptor,
-                             aSamples(aFirst),
-                             anEdges,
-                             aTolR3D,
-                             theContext,
-                             aDistanceOn))
+      const int    aStep       = anEnd == 0 ? 1 : -1;
+      const int    aFirst      = anEnd == 0 ? 0 : aNbSamples - 1;
+      const double aTFirst     = aSamples.Value(aFirst);
+      double       aDistanceOn = 0.0;
+      if (!isCurveAlongEdges(aCurveAdaptor, aTFirst, anEdges, aTolR3D, theContext, aDistanceOn))
       {
         continue;
       }
@@ -850,7 +859,7 @@ void splitBlocksRunningAlongEdges(
       for (int aCount = 1; aCount < aNbSamples; ++aCount, anOff += aStep)
       {
         if (!isCurveAlongEdges(aCurveAdaptor,
-                               aSamples(anOff),
+                               aSamples.Value(anOff),
                                anEdges,
                                aTolR3D,
                                theContext,
@@ -860,14 +869,14 @@ void splitBlocksRunningAlongEdges(
         }
         aDistanceOn = aDistance;
       }
-      if (anOff < aSamples.Lower() || anOff > aSamples.Upper())
+      if (anOff < 0 || anOff >= aNbSamples)
       {
         // The whole block is on the edges
         break;
       }
 
-      double aTOn  = aSamples(anOff - aStep);
-      double aTOff = aSamples(anOff);
+      double aTOn  = aSamples.Value(anOff - aStep);
+      double aTOff = aSamples.Value(anOff);
       for (int anIter = 0; anIter < aMaxBisections && std::abs(aTOff - aTOn) > aTolParameter;
            ++anIter)
       {
@@ -886,15 +895,15 @@ void splitBlocksRunningAlongEdges(
       // Split only a block mostly on the edges, which is lost or makes an edge overlapping them.
       // A shorter run is where the curve touches the edges or keeps close to them. Skip also a
       // split inside the tolerance of an end vertex of the block.
-      const gp_Pnt aSplitPnt = aCurveAdaptor.Value(aTOn);
+      const gp_Pnt aSplitPnt = aCurveAdaptor.EvalD0(aTOn);
       const double aTolSplit = std::max(aTolR3D, aDistanceOn);
       if (aBlockLength < 0.0)
       {
         aBlockLength = GCPnts_AbscissaPoint::Length(aCurveAdaptor, aT1, aT2);
       }
       const double aRunLength = GCPnts_AbscissaPoint::Length(aCurveAdaptor,
-                                                             std::min(aSamples(aFirst), aTOn),
-                                                             std::max(aSamples(aFirst), aTOn));
+                                                             std::min(aTFirst, aTOn),
+                                                             std::max(aTFirst, aTOn));
       bool         isSkipped  = aRunLength < aMinRunRatio * aBlockLength;
       for (const int nV : {nV1, nV2})
       {
@@ -903,10 +912,9 @@ void splitBlocksRunningAlongEdges(
           isSkipped
           || aSplitPnt.Distance(BRep_Tool::Pnt(aV)) <= BRep_Tool::Tolerance(aV) + aTolSplit;
       }
-      hasRun[anEnd]     = true;
-      isSplit[anEnd]    = !isSkipped;
-      aTSplit[anEnd]    = aTOn;
-      aDistSplit[anEnd] = aDistanceOn;
+      hasRun[anEnd]  = true;
+      isSplit[anEnd] = !isSkipped;
+      aSplit[anEnd]  = {aTOn, aDistanceOn};
     }
 
     // A block running along the edges from both ends is on them, or near them as where the curve
@@ -919,29 +927,24 @@ void splitBlocksRunningAlongEdges(
     {
       if (isSplit[anEnd])
       {
-        aSplitParameters.Append(aTSplit[anEnd]);
-        aSplitDistances.Append(aDistSplit[anEnd]);
+        aSplits.Append(aSplit[anEnd]);
       }
     }
   }
 
-  NCollection_List<double>::Iterator aDistanceIt(aSplitDistances);
-  for (NCollection_List<double>::Iterator aSplitIt(aSplitParameters); aSplitIt.More();
-       aSplitIt.Next(), aDistanceIt.Next())
+  for (const SplitPoint& aSplit : aSplits)
   {
-    const double aT           = aSplitIt.Value();
-    int          anUsedVertex = -1;
-    if (aPB1->ContainsParameter(aT, aTolParameter, anUsedVertex))
+    int aUsedVertex = -1;
+    if (aPB1->ContainsParameter(aSplit.Parameter, aTolParameter, aUsedVertex))
     {
       continue;
     }
 
     TopoDS_Vertex aVertex;
     // The vertex is on the curve and covers the distance to the edge
-    const double aTolVertex =
-      std::max(aTolR3D, aDistanceIt.Value() + BOPTools_AlgoTools::DTolerance());
-    BOPTools_AlgoTools::MakeNewVertex(aCurveAdaptor.Value(aT), aTolVertex, aVertex);
-    BOPTools_AlgoTools::UpdateVertex(aIC, aT, aVertex);
+    const double aTolVertex = std::max(aTolR3D, aSplit.Distance + BOPTools_AlgoTools::DTolerance());
+    BOPTools_AlgoTools::MakeNewVertex(aCurveAdaptor.EvalD0(aSplit.Parameter), aTolVertex, aVertex);
+    BOPTools_AlgoTools::UpdateVertex(aIC, aSplit.Parameter, aVertex);
 
     BOPDS_ShapeInfo aVertexInfo;
     aVertexInfo.SetShapeType(TopAbs_VERTEX);
@@ -953,7 +956,7 @@ void splitBlocksRunningAlongEdges(
 
     BOPDS_Pave aPave;
     aPave.SetIndex(aVertexIndex);
-    aPave.SetParameter(aT);
+    aPave.SetParameter(aSplit.Parameter);
     aPB1->AppendExtPave(aPave);
     theLBV.Append(aVertexIndex);
   }
@@ -1206,9 +1209,9 @@ void BOPAlgo_PaveFiller::MakeBlocks(const Message_ProgressRange& theRange)
     }
 
     // Split the curves where they run along the edges lying on both faces
+    NCollection_List<int> aLSplitV;
     for (j = 0; j < aNbC; ++j)
     {
-      NCollection_List<int> aLSplitV;
       splitBlocksRunningAlongEdges(myDS,
                                    myContext,
                                    aMPBOnIn,
@@ -1217,12 +1220,8 @@ void BOPAlgo_PaveFiller::MakeBlocks(const Message_ProgressRange& theRange)
                                    aLSplitV);
       if (!aLSplitV.IsEmpty())
       {
-        NCollection_List<int>* aBoundVertices = aDMBV.ChangeSeek(j);
-        if (aBoundVertices == nullptr)
-        {
-          aBoundVertices = aDMBV.Bound(j, NCollection_List<int>());
-        }
-        aBoundVertices->Append(aLSplitV);
+        // Append() moves the vertices out of aLSplitV, leaving it empty for the next curve
+        aDMBV.TryBound(j, NCollection_List<int>()).Append(aLSplitV);
       }
     }
 
