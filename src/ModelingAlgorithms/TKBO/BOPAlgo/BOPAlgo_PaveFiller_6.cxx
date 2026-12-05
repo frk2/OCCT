@@ -1667,8 +1667,18 @@ void BOPAlgo_PaveFiller::PostTreatFF(
             //
             if (bOld)
             {
-              (*pPBC)->SetOriginalEdge(aPB1->OriginalEdge());
-              aDMExEdges.ChangeFind(aPB1).Append(*pPBC);
+              occ::handle<BOPDS_PaveBlock> aPBOld = *pPBC;
+              if (aPBRx != aPBx)
+              {
+                // The parameters of the real pave block are the parameters on another edge.
+                // The pave block of the existing edge must keep the parameters on this edge.
+                aPBOld = new BOPDS_PaveBlock();
+                aPBOld->SetPave1(aPave[0]);
+                aPBOld->SetPave2(aPave[1]);
+                aPBOld->SetEdge(iE);
+              }
+              aPBOld->SetOriginalEdge(aPB1->OriginalEdge());
+              aDMExEdges.ChangeFind(aPB1).Append(aPBOld);
             }
             else
             {
@@ -2277,6 +2287,49 @@ bool BOPAlgo_PaveFiller::IsExistingPaveBlock(
 
 //=================================================================================================
 
+namespace
+{
+//! Checks if the point is in the tolerance zone of a boundary edge of the face.
+bool isPointOnFaceBoundary(const gp_Pnt&                        thePoint,
+                           const TopoDS_Face&                   theFace,
+                           const double                         theTol,
+                           const occ::handle<IntTools_Context>& theContext)
+{
+  for (TopExp_Explorer anExp(theFace, TopAbs_EDGE); anExp.More(); anExp.Next())
+  {
+    const TopoDS_Edge& anEdge = TopoDS::Edge(anExp.Current());
+    if (BRep_Tool::Degenerated(anEdge))
+    {
+      continue;
+    }
+    double aT = 0., aDist = 0.;
+    if (theContext->ComputePE(thePoint, theTol + BRep_Tool::Tolerance(anEdge), anEdge, aT, aDist)
+        == 0)
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
+//=================================================================================================
+
+//! Checks if the end point of a section curve belongs to the face.
+//! The 2D classification of the point uses the tolerance of the face only. A point which is
+//! on the boundary edge within the tolerance of the edge may be classified as OUT, e.g. when
+//! the p-curve of the edge deviates from the boundary of the surface. Such a point is ON the face.
+bool isValidBoundPointForFace(const gp_Pnt&                        thePoint,
+                              const TopoDS_Face&                   theFace,
+                              const double                         theTol,
+                              const occ::handle<IntTools_Context>& theContext)
+{
+  return theContext->IsValidPointForFace(thePoint, theFace, theTol)
+         || isPointOnFaceBoundary(thePoint, theFace, theTol, theContext);
+}
+} // namespace
+
+//=================================================================================================
+
 static void getBoundPaves(const BOPDS_DS* theDS, const BOPDS_Curve& theNC, int theNV[2])
 {
   theNV[0] = theNV[1] = -1;
@@ -2362,7 +2415,8 @@ void BOPAlgo_PaveFiller::PutBoundPaveOnCurve(const TopoDS_Face&     aF1,
         // if curve is closed, process only one bound
         continue;
       }
-      bool bVF = myContext->IsValidPointForFaces(aP[j], aF1, aF2, aTolR3D);
+      bool bVF = isValidBoundPointForFace(aP[j], aF1, aTolR3D, myContext)
+                 && isValidBoundPointForFace(aP[j], aF2, aTolR3D, myContext);
       if (!bVF)
       {
         continue;
