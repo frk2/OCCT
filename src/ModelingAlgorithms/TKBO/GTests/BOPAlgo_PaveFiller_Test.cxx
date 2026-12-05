@@ -11,51 +11,69 @@
 // Alternatively, this file may be used under the terms of Open CASCADE
 // commercial license or contractual agreement.
 
-#include <gtest/gtest.h>
 #include <array>
-#include <NCollection_Map.hxx>
-#include <NCollection_IndexedMap.hxx>
-#include <NCollection_DataMap.hxx>
-#include <NCollection_List.hxx>
+#include <cmath>
 
-#include <BRep_Builder.hxx>
-#include <BOPDS_DS.hxx>
+#include <gtest/gtest.h>
+
 #include <BOPAlgo_PaveFiller.hxx>
 #include <BOPDS_Curve.hxx>
-#include <Geom_Line.hxx>
-#include <Geom_TrimmedCurve.hxx>
-#include <BOPTools_AlgoTools.hxx>
-#include <IntTools_Context.hxx>
-#include <IntTools_Curve.hxx>
-#include <Geom_BezierCurve.hxx>
-#include <NCollection_Array1.hxx>
-#include <gp_Pln.hxx>
-#include <gp_Dir.hxx>
-#include <TopTools_ShapeMapHasher.hxx>
+#include <BOPDS_DS.hxx>
 #include <BOPDS_FaceInfo.hxx>
-#include <BOPDS_ShapeInfo.hxx>
 #include <BOPDS_PaveBlock.hxx>
+#include <BOPDS_ShapeInfo.hxx>
+#include <BOPTools_AlgoTools.hxx>
+#include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
+#include <BRepAlgoAPI_Section.hxx>
+#include <BRepAlgoAPI_Splitter.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakeVertex.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
+#include <BRepBuilderAPI_Sewing.hxx>
+#include <BRepBuilderAPI_Transform.hxx>
+#include <BRepCheck_Analyzer.hxx>
+#include <BRepFill.hxx>
 #include <BRepGProp.hxx>
+#include <BRepLib.hxx>
 #include <BRepOffsetAPI_ThruSections.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeCone.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
-#include <BRepCheck_Analyzer.hxx>
-#include <gp_Ax2.hxx>
+#include <GCE2d_MakeSegment.hxx>
 #include <Geom2d_Curve.hxx>
 #include <Geom2d_Line.hxx>
+#include <Geom_BezierCurve.hxx>
+#include <Geom_BSplineCurve.hxx>
+#include <Geom_BSplineSurface.hxx>
 #include <Geom_ConicalSurface.hxx>
+#include <Geom_Line.hxx>
 #include <Geom_Surface.hxx>
+#include <Geom_TrimmedCurve.hxx>
+#include <GeomAPI_Interpolate.hxx>
+#include <gp_Ax2.hxx>
 #include <gp_Ax3.hxx>
 #include <gp_Circ.hxx>
+#include <gp_Cylinder.hxx>
+#include <gp_Dir.hxx>
+#include <gp_Pln.hxx>
 #include <gp_Pnt.hxx>
+#include <gp_Pnt2d.hxx>
+#include <gp_Trsf.hxx>
+#include <gp_Vec.hxx>
+#include <gp_XYZ.hxx>
 #include <GProp_GProps.hxx>
+#include <IntTools_Context.hxx>
+#include <IntTools_Curve.hxx>
+#include <NCollection_Array1.hxx>
+#include <NCollection_Array2.hxx>
+#include <NCollection_DataMap.hxx>
+#include <NCollection_HArray1.hxx>
+#include <NCollection_IndexedMap.hxx>
+#include <NCollection_List.hxx>
+#include <NCollection_Map.hxx>
 #include <Precision.hxx>
 #include <ShapeFix_Shape.hxx>
 #include <TopExp_Explorer.hxx>
@@ -67,20 +85,7 @@
 #include <TopoDS_Solid.hxx>
 #include <TopoDS_Vertex.hxx>
 #include <TopoDS_Wire.hxx>
-#include <BRepAlgoAPI_Section.hxx>
-#include <gp_Trsf.hxx>
-#include <BRepFill.hxx>
-#include <BRepBuilderAPI_Transform.hxx>
-#include <BRepBuilderAPI_Sewing.hxx>
-#include <BRepAlgoAPI_Splitter.hxx>
-#include <BRepLib.hxx>
-#include <GCE2d_MakeSegment.hxx>
-#include <GeomAPI_Interpolate.hxx>
-#include <Geom_BSplineCurve.hxx>
-#include <Geom_BSplineSurface.hxx>
-#include <gp_Cylinder.hxx>
-#include <NCollection_Array2.hxx>
-#include <NCollection_HArray1.hxx>
+#include <TopTools_ShapeMapHasher.hxx>
 
 //=================================================================================================
 // BOPAlgo_PaveFiller Tests - Regression tests for edge cases in Boolean operations
@@ -617,205 +622,248 @@ TEST_F(BOPAlgo_PaveFillerTest, SectionSplitsRequireCommonSourceVertices)
 
 namespace
 {
-//! Creates one half of a tube cope fitting a cylinder of radius theRCyl with the axis along X.
-//! The cope curves are interpolated through theNbPnt + 1 points.
-//! The cope face is cut square to the tube wall: it is a ruled B-spline surface,
-//! linear across the wall (U = 0 on the outer side, U = 1 on the inner side)
-//! and cubic along the cope (V in [0, 1]).
-//! The inner cope curve lies on the cylinder, so the cope face is tangent to the cylinder
-//! along it, and crosses the cylinder close to the outer side.
-//! The p-curve of the inner boundary edge goes from U = 1 to U = 1 - theDrift,
-//! i.e. it deviates from the surface bound by much less than the edge tolerance.
-TopoDS_Face makeHalfCope(const double theRCyl, const int theNbPnt, const double theDrift)
+constexpr double THE_CYLINDER_RADIUS = 15.875;
+constexpr double THE_PCURVE_DRIFT    = 1.e-7;
+constexpr double THE_PI              = 3.14159265358979323846;
+
+//==================================================================================================
+
+//! Makes a half tube cope fitted to a cylinder whose axis is along X.
+TopoDS_Face makeHalfCope(const double theCylinderRadius,
+                         const int    theNbSegments,
+                         const double thePCurveDrift)
 {
-  const int    aNbPnt = theNbPnt;
-  const double aRIn = 12.827, aROut = 15.875;
-  gp_XYZ       aDir(0.3182, 0., -0.948);
-  aDir.Normalize();
-  const gp_XYZ aOrigin(-25., 0., 100.);
-  const gp_XYZ aE2(0., 1., 0.);
-  gp_XYZ       aE1 = aE2.Crossed(aDir);
-  aE1.Normalize();
+  const double anInnerRadius            = 12.827;
+  const double anOuterRadius            = 15.875;
+  const double anInterpolationTolerance = 1.e-9;
+  const gp_XYZ aTubeOrigin(-25.0, 0.0, 100.0);
+  gp_XYZ       aTubeDirection(0.3182, 0.0, -0.948);
+  aTubeDirection.Normalize();
+  const gp_XYZ aRadialY(0.0, 1.0, 0.0);
+  gp_XYZ       aRadialX = aRadialY.Crossed(aTubeDirection);
+  aRadialX.Normalize();
 
-  occ::handle<NCollection_HArray1<gp_Pnt>> aPntIn  = new NCollection_HArray1<gp_Pnt>(1, aNbPnt + 1);
-  occ::handle<NCollection_HArray1<gp_Pnt>> aPntOut = new NCollection_HArray1<gp_Pnt>(1, aNbPnt + 1);
-  occ::handle<NCollection_HArray1<double>> aPrm    = new NCollection_HArray1<double>(1, aNbPnt + 1);
-  for (int k = 0; k <= aNbPnt; ++k)
+  // Sample the two walls at the axial position where the inner wall meets the cylinder.
+  const int                                      aNbSamples = theNbSegments + 1;
+  const occ::handle<NCollection_HArray1<gp_Pnt>> anInnerPoints =
+    new NCollection_HArray1<gp_Pnt>(1, aNbSamples);
+  const occ::handle<NCollection_HArray1<gp_Pnt>> anOuterPoints =
+    new NCollection_HArray1<gp_Pnt>(1, aNbSamples);
+  const occ::handle<NCollection_HArray1<double>> aParameters =
+    new NCollection_HArray1<double>(1, aNbSamples);
+  for (int aSample = 0; aSample <= theNbSegments; ++aSample)
   {
-    const double aF   = M_PI * k / aNbPnt;
-    const gp_XYZ aRad = aE1 * std::cos(aF) + aE2 * std::sin(aF);
-    // position along the tube axis at which the inner wall meets the cylinder
-    const double aY = aRIn * aRad.Y();
-    const double aZ = std::sqrt(theRCyl * theRCyl - aY * aY);
-    const double aS = (aZ - aOrigin.Z() - aRIn * aRad.Z()) / aDir.Z();
-    aPntIn->SetValue(k + 1, gp_Pnt(aOrigin + aDir * aS + aRad * aRIn));
-    aPntOut->SetValue(k + 1, gp_Pnt(aOrigin + aDir * aS + aRad * aROut));
-    aPrm->SetValue(k + 1, double(k) / aNbPnt);
+    const double anAngle          = THE_PI * aSample / theNbSegments;
+    const gp_XYZ aRadialDirection = aRadialX * std::cos(anAngle) + aRadialY * std::sin(anAngle);
+    const double aY               = anInnerRadius * aRadialDirection.Y();
+    const double aZ               = std::sqrt(theCylinderRadius * theCylinderRadius - aY * aY);
+    const double anAxialPosition =
+      (aZ - aTubeOrigin.Z() - anInnerRadius * aRadialDirection.Z()) / aTubeDirection.Z();
+    anInnerPoints->SetValue(
+      aSample + 1,
+      gp_Pnt(aTubeOrigin + aTubeDirection * anAxialPosition + aRadialDirection * anInnerRadius));
+    anOuterPoints->SetValue(
+      aSample + 1,
+      gp_Pnt(aTubeOrigin + aTubeDirection * anAxialPosition + aRadialDirection * anOuterRadius));
+    aParameters->SetValue(aSample + 1, static_cast<double>(aSample) / theNbSegments);
   }
-  GeomAPI_Interpolate anInterIn(aPntIn, aPrm, false, 1.e-9);
-  anInterIn.Perform();
-  GeomAPI_Interpolate anInterOut(aPntOut, aPrm, false, 1.e-9);
-  anInterOut.Perform();
-  const occ::handle<Geom_BSplineCurve>& aCIn  = anInterIn.Curve();
-  const occ::handle<Geom_BSplineCurve>& aCOut = anInterOut.Curve();
 
-  const int                  aNbPoles = aCIn->NbPoles();
-  NCollection_Array2<gp_Pnt> aPoles(1, 2, 1, aNbPoles);
-  for (int j = 1; j <= aNbPoles; ++j)
-  {
-    aPoles(1, j) = aCOut->Pole(j);
-    aPoles(2, j) = aCIn->Pole(j);
-  }
-  NCollection_Array1<double> aUKnots(1, 2);
-  aUKnots(1) = 0.;
-  aUKnots(2) = 1.;
-  NCollection_Array1<int> aUMults(1, 2);
-  aUMults.Init(2);
-  const occ::handle<Geom_BSplineSurface> aSurf = new Geom_BSplineSurface(aPoles,
-                                                                         aUKnots,
-                                                                         aCIn->Knots(),
-                                                                         aUMults,
-                                                                         aCIn->Multiplicities(),
-                                                                         1,
-                                                                         aCIn->Degree());
+  // The ruled surface is linear across the tube wall (U) and cubic along the cope (V).
+  GeomAPI_Interpolate anInnerInterpolation(anInnerPoints,
+                                           aParameters,
+                                           false,
+                                           anInterpolationTolerance);
+  anInnerInterpolation.Perform();
+  GeomAPI_Interpolate anOuterInterpolation(anOuterPoints,
+                                           aParameters,
+                                           false,
+                                           anInterpolationTolerance);
+  anOuterInterpolation.Perform();
+  const occ::handle<Geom_BSplineCurve>& anInnerCurve = anInnerInterpolation.Curve();
+  const occ::handle<Geom_BSplineCurve>& anOuterCurve = anOuterInterpolation.Curve();
 
-  const gp_Pnt2d          aUV[4] = {gp_Pnt2d(0., 0.),
-                                    gp_Pnt2d(1., 0.),
-                                    gp_Pnt2d(1. - theDrift, 1.),
-                                    gp_Pnt2d(0., 1.)};
-  BRepBuilderAPI_MakeWire aMW;
-  for (int i = 0; i < 4; ++i)
+  const int                  aNbPoles   = anInnerCurve->NbPoles();
+  const int                  anOuterRow = 1;
+  const int                  anInnerRow = 2;
+  NCollection_Array2<gp_Pnt> aPoles(anOuterRow, anInnerRow, 1, aNbPoles);
+  for (int aPoleIndex = 1; aPoleIndex <= aNbPoles; ++aPoleIndex)
   {
-    aMW.Add(
-      BRepBuilderAPI_MakeEdge(GCE2d_MakeSegment(aUV[i], aUV[(i + 1) % 4]).Value(), aSurf).Edge());
+    aPoles(anOuterRow, aPoleIndex) = anOuterCurve->Pole(aPoleIndex);
+    aPoles(anInnerRow, aPoleIndex) = anInnerCurve->Pole(aPoleIndex);
   }
-  TopoDS_Face aFace = BRepBuilderAPI_MakeFace(aSurf, aMW.Wire(), true).Face();
+  const int                  aUDegree  = 1;
+  const int                  aNbUKnots = 2;
+  NCollection_Array1<double> aUKnots(1, aNbUKnots);
+  aUKnots(1)         = 0.0;
+  aUKnots(aNbUKnots) = 1.0;
+  NCollection_Array1<int> aUMultiplicities(1, aNbUKnots);
+  aUMultiplicities.Init(aUDegree + 1);
+  const occ::handle<Geom_BSplineSurface> aSurface =
+    new Geom_BSplineSurface(aPoles,
+                            aUKnots,
+                            anInnerCurve->Knots(),
+                            aUMultiplicities,
+                            anInnerCurve->Multiplicities(),
+                            aUDegree,
+                            anInnerCurve->Degree());
+
+  // Move one endpoint of the inner p-curve off the U = 1 surface bound by less than
+  // the edge tolerance.
+  const std::array        aCorners = {gp_Pnt2d(0.0, 0.0),
+                                      gp_Pnt2d(1.0, 0.0),
+                                      gp_Pnt2d(1.0 - thePCurveDrift, 1.0),
+                                      gp_Pnt2d(0.0, 1.0)};
+  BRepBuilderAPI_MakeWire aWireMaker;
+  for (std::size_t aCorner = 0; aCorner < aCorners.size(); ++aCorner)
+  {
+    const std::size_t aNextCorner = (aCorner + 1) % aCorners.size();
+    aWireMaker.Add(
+      BRepBuilderAPI_MakeEdge(GCE2d_MakeSegment(aCorners[aCorner], aCorners[aNextCorner]).Value(),
+                              aSurface)
+        .Edge());
+  }
+  const TopoDS_Face aFace = BRepBuilderAPI_MakeFace(aSurface, aWireMaker.Wire(), true).Face();
   BRepLib::BuildCurves3d(aFace);
   return aFace;
 }
 
-//=================================================================================================
+//==================================================================================================
 
-//! Creates the half (Y >= 0) of the cylindrical face of radius theR with the axis along X.
-TopoDS_Face makeHalfCylinder(const double theR)
+//! Makes the Y >= 0 half of the cylindrical face with its axis along X.
+TopoDS_Face makeHalfCylinder(const double theRadius)
 {
-  const gp_Cylinder aCyl(gp_Ax3(gp_Pnt(58., 0., 0.), gp_Dir(-1., 0., 0.), gp_Dir(0., 0., 1.)),
-                         theR);
-  const double      aU0 = (aCyl.Position().YDirection().Y() > 0.) ? 0. : M_PI;
-  return BRepBuilderAPI_MakeFace(aCyl, aU0, aU0 + M_PI, 0., 116.).Face();
+  const double      aCylinderLength = 116.0;
+  const gp_Cylinder aCylinder(
+    gp_Ax3(gp_Pnt(aCylinderLength / 2, 0.0, 0.0), gp_Dir(-1.0, 0.0, 0.0), gp_Dir(0.0, 0.0, 1.0)),
+    theRadius);
+  const double aStartAngle = aCylinder.Position().YDirection().Y() > 0.0 ? 0.0 : THE_PI;
+  return BRepBuilderAPI_MakeFace(aCylinder, aStartAngle, aStartAngle + THE_PI, 0.0, aCylinderLength)
+    .Face();
 }
 
-//=================================================================================================
+//==================================================================================================
 
-//! Creates the shell of the cope face and the inner tube wall sharing the inner cope edge.
+//! Makes a shell whose cope face and inner tube wall share the inner cope edge.
 TopoDS_Shape makeCopeWithInnerWall(const TopoDS_Face& theCope)
 {
-  TopoDS_Edge anInnerEdge;
-  for (TopExp_Explorer anExp(theCope, TopAbs_EDGE); anExp.More(); anExp.Next())
+  const double aWallLength          = 20.0;
+  const double aSewingTolerance     = 1.e-6;
+  const double anInnerSideThreshold = 0.5;
+  TopoDS_Edge  anInnerEdge;
+  for (TopExp_Explorer anExplorer(theCope, TopAbs_EDGE); anExplorer.More(); anExplorer.Next())
   {
-    const TopoDS_Edge&              anEdge = TopoDS::Edge(anExp.Current());
-    double                          aT1, aT2;
-    const occ::handle<Geom2d_Curve> aPC = BRep_Tool::CurveOnSurface(anEdge, theCope, aT1, aT2);
-    if (aPC->EvalD0(aT1).X() > 0.5 && aPC->EvalD0(aT2).X() > 0.5)
+    const TopoDS_Edge&              anEdge = TopoDS::Edge(anExplorer.Current());
+    double                          aFirst = 0.0;
+    double                          aLast  = 0.0;
+    const occ::handle<Geom2d_Curve> aPCurve =
+      BRep_Tool::CurveOnSurface(anEdge, theCope, aFirst, aLast);
+    if (aPCurve->EvalD0(aFirst).X() > anInnerSideThreshold
+        && aPCurve->EvalD0(aLast).X() > anInnerSideThreshold)
     {
       anInnerEdge = anEdge;
     }
   }
-  // move the inner cope edge up along the tube axis
-  gp_Vec aShift(-0.3182, 0., 0.948);
+
+  // Translate the inner cope edge along the tube axis to make the opposite wall edge.
+  gp_Vec aShift(-0.3182, 0.0, 0.948);
   aShift.Normalize();
-  gp_Trsf aTrsf;
-  aTrsf.SetTranslation(aShift * 20.);
+  gp_Trsf aTranslation;
+  aTranslation.SetTranslation(aShift * aWallLength);
   const TopoDS_Edge anUpperEdge =
-    TopoDS::Edge(BRepBuilderAPI_Transform(anInnerEdge, aTrsf, true).Shape());
+    TopoDS::Edge(BRepBuilderAPI_Transform(anInnerEdge, aTranslation, true).Shape());
   const TopoDS_Face aWall = BRepFill::Face(anInnerEdge, anUpperEdge);
 
-  BRepBuilderAPI_Sewing aSewing(1.e-6);
+  BRepBuilderAPI_Sewing aSewing(aSewingTolerance);
   aSewing.Add(theCope);
   aSewing.Add(aWall);
   aSewing.Perform();
   return aSewing.SewedShape();
 }
 
-//=================================================================================================
+//==================================================================================================
 
-//! Splits theObject by theTool and returns the result.
+//! Splits the object with the tool and reports whether the operation issued warnings.
 TopoDS_Shape splitByTool(const TopoDS_Shape& theObject,
                          const TopoDS_Shape& theTool,
                          bool&               theHasWarnings)
 {
   BRepAlgoAPI_Splitter           aSplitter;
-  NCollection_List<TopoDS_Shape> anObjects, aTools;
+  NCollection_List<TopoDS_Shape> anObjects;
+  NCollection_List<TopoDS_Shape> aTools;
   anObjects.Append(theObject);
   aTools.Append(theTool);
   aSplitter.SetArguments(anObjects);
   aSplitter.SetTools(aTools);
+
   aSplitter.Build();
   EXPECT_TRUE(aSplitter.IsDone());
   theHasWarnings = aSplitter.HasWarnings();
   return aSplitter.Shape();
 }
 
-//=================================================================================================
+//==================================================================================================
 
-//! Returns the number of sub-shapes of the given type.
-int nbSubShapes(const TopoDS_Shape& theShape, const TopAbs_ShapeEnum theType)
+//! Counts the subshapes of a given type.
+int countSubShapes(const TopoDS_Shape& theShape, const TopAbs_ShapeEnum theType)
 {
-  int aNb = 0;
-  for (TopExp_Explorer anExp(theShape, theType); anExp.More(); anExp.Next())
+  int aCount = 0;
+  for (TopExp_Explorer anExplorer(theShape, theType); anExplorer.More(); anExplorer.Next())
   {
-    ++aNb;
+    ++aCount;
   }
-  return aNb;
+  return aCount;
 }
 } // namespace
 
-//=================================================================================================
+//==================================================================================================
 
-// Section curve between a tube cope and a cylinder ends on the boundary edge of the cope face,
-// but the 2D classifier finds the end point slightly outside of the face, as the p-curve of the
-// edge deviates from the bound of the surface (within the tolerance of the edge).
-// The curve must not be lost: the cope face has to be split by it.
-TEST_F(BOPAlgo_PaveFillerTest, SectionCurveEndingOnBoundaryEdgeWithinTolerance)
+// The boundary p-curve drifts within the edge tolerance. The crossing section curve must
+// survive and split the cope even if the 2D classifier finds its endpoint outside the face.
+TEST_F(BOPAlgo_PaveFillerTest, Section_BoundaryEndpointWithinEdgeTolerance_KeepsCrossingCurve)
 {
-  const double      aR    = 15.875;
-  const TopoDS_Face aCope = makeHalfCope(aR, 51, 1.e-7);
-  const TopoDS_Face aCylF = makeHalfCylinder(aR);
+  const int         aNbCopeSegments = 51;
+  const TopoDS_Face aCope = makeHalfCope(THE_CYLINDER_RADIUS, aNbCopeSegments, THE_PCURVE_DRIFT);
+  const TopoDS_Face aCylinder = makeHalfCylinder(THE_CYLINDER_RADIUS);
   ASSERT_TRUE(BRepCheck_Analyzer(aCope).IsValid());
 
-  BRepAlgoAPI_Section aSection(aCope, aCylF, false);
+  BRepAlgoAPI_Section aSection(aCope, aCylinder, false);
   aSection.Approximation(true);
   aSection.ComputePCurveOn1(true);
   aSection.ComputePCurveOn2(true);
   aSection.Build();
   ASSERT_TRUE(aSection.IsDone());
-  // the edge on the tangency line and the curve crossing the cope face
-  EXPECT_GE(nbSubShapes(aSection.Shape(), TopAbs_EDGE), 2);
 
-  bool               hasWarnings = false;
-  const TopoDS_Shape aResult     = splitByTool(aCope, aCylF, hasWarnings);
-  EXPECT_EQ(nbSubShapes(aResult, TopAbs_FACE), 2);
+  // Expect the edge on the tangency line and the curve crossing the cope face.
+  const int aMinSectionEdges = 2;
+  EXPECT_GE(countSubShapes(aSection.Shape(), TopAbs_EDGE), aMinSectionEdges);
+
+  const int          aNbSplitFaces = 2;
+  bool               hasWarnings   = false;
+  const TopoDS_Shape aResult       = splitByTool(aCope, aCylinder, hasWarnings);
+  EXPECT_EQ(countSubShapes(aResult, TopAbs_FACE), aNbSplitFaces);
   EXPECT_TRUE(BRepCheck_Analyzer(aResult).IsValid());
 }
 
-//=================================================================================================
+//==================================================================================================
 
-// The same configuration with the inner tube wall attached to the inner edge of the cope face.
-// The section edge along the inner edge forms a common block with this edge.
-// The split of the existing edge must keep its own parameters, so that the p-curve
-// of the split on the tube wall is built correctly.
-TEST_F(BOPAlgo_PaveFillerTest, SectionCurveEndingOnBoundaryEdge_SharedEdgeKeepsParameters)
+// The section edge and the attached wall's boundary form a common block. The wall needs
+// its own edge parameters to build the p-curve on the split.
+TEST_F(BOPAlgo_PaveFillerTest, Split_SharedBoundaryEdge_KeepsEdgeParameters)
 {
-  const double       aR    = 15.875;
-  const TopoDS_Shape aTube = makeCopeWithInnerWall(makeHalfCope(aR, 40, 1.e-7));
-  const TopoDS_Face  aCylF = makeHalfCylinder(aR);
-  ASSERT_EQ(nbSubShapes(aTube, TopAbs_FACE), 2);
+  const int          aNbCopeSegments = 40;
+  const TopoDS_Shape aTube =
+    makeCopeWithInnerWall(makeHalfCope(THE_CYLINDER_RADIUS, aNbCopeSegments, THE_PCURVE_DRIFT));
+  const TopoDS_Face aCylinder     = makeHalfCylinder(THE_CYLINDER_RADIUS);
+  const int         aNbInputFaces = 2;
+  ASSERT_EQ(countSubShapes(aTube, TopAbs_FACE), aNbInputFaces);
   ASSERT_TRUE(BRepCheck_Analyzer(aTube).IsValid());
 
   bool               hasWarnings = false;
-  const TopoDS_Shape aResult     = splitByTool(aTube, aCylF, hasWarnings);
-  // the cope face is split by the crossing curves, the tube wall is kept
-  EXPECT_GE(nbSubShapes(aResult, TopAbs_FACE), 3);
+  const TopoDS_Shape aResult     = splitByTool(aTube, aCylinder, hasWarnings);
+
+  // Expect the split cope and the retained tube wall.
+  const int aMinSplitFaces = 3;
+  EXPECT_GE(countSubShapes(aResult, TopAbs_FACE), aMinSplitFaces);
   EXPECT_FALSE(hasWarnings);
   EXPECT_TRUE(BRepCheck_Analyzer(aResult).IsValid());
 }

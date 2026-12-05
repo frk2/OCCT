@@ -291,6 +291,12 @@ protected:
                                          double&                     aTolVExt,
                                          const int                   aType = 0);
 
+  //! Adds missing endpoint paves for a section curve at points on both faces, including
+  //! points within the tolerance of their boundary edges.
+  //! @param[in] theF1 first intersecting face
+  //! @param[in] theF2 second intersecting face
+  //! @param[in,out] theNC section curve receiving the endpoint paves
+  //! @param[in,out] theLBV list receiving the data-structure indices of the new vertices
   Standard_EXPORT void PutBoundPaveOnCurve(const TopoDS_Face&     theF1,
                                            const TopoDS_Face&     theF2,
                                            BOPDS_Curve&           theNC,
@@ -318,7 +324,15 @@ protected:
                                            int&                                theNEOut,
                                            double&                             theTolNew);
 
-  //! Treatment of section edges.
+  //! Resolves section edges and their vertices after face-face intersection. An existing edge
+  //! that shares a common block retains the pave parameters of its own curve.
+  //! @param[in] theMSCPB section shapes and their associated pave blocks
+  //! @param[in,out] theDMExEdges existing edge pave blocks and their replacements
+  //! @param[in,out] theDMNewSD mapping from vertex indices to same-domain vertex indices
+  //! @param[in] theMicroPB micro-edge pave blocks to process
+  //! @param[in] theVertsOnRejectedPB vertices on rejected pave blocks
+  //! @param[in] theAllocator allocator for temporary intersection data
+  //! @param[in] theRange progress range for the operation
   Standard_EXPORT void PostTreatFF(
     NCollection_IndexedDataMap<TopoDS_Shape, BOPDS_CoupleOfPaveBlocks, TopTools_ShapeMapHasher>&
                                                                          theMSCPB,
