@@ -53,6 +53,7 @@
 #include <BRepBndLib.hxx>
 #include <BRepLib.hxx>
 #include <BRepTools.hxx>
+#include <GCPnts_AbscissaPoint.hxx>
 #include <Geom2d_Curve.hxx>
 #include <Geom_BSplineCurve.hxx>
 #include <Geom_Curve.hxx>
@@ -684,13 +685,12 @@ bool isCurveAlongEdges(const GeomAdaptor_Curve&             theCurve,
   }
   for (const TopoDS_Edge& anEdge : theEdges)
   {
-    double aParameter = 0.0, aDistance = 0.0;
-    if (theContext->ComputePE(aPoint,
-                              theTolerance + BRep_Tool::Tolerance(anEdge),
-                              anEdge,
-                              aParameter,
-                              aDistance)
-        != 0)
+    // The tolerance of the edge counts up to the curve's tolerance: within a much larger
+    // tolerance of the edge, a curve touching the edge would seem to run along it.
+    const double aTolerance = theTolerance + std::min(BRep_Tool::Tolerance(anEdge), theTolerance);
+    double       aParameter = 0.0, aDistance = 0.0;
+    if (theContext->ComputePE(aPoint, theTolerance, anEdge, aParameter, aDistance) != 0
+        || aDistance > aTolerance)
     {
       continue;
     }
@@ -709,8 +709,9 @@ bool isCurveAlongEdges(const GeomAdaptor_Curve&             theCurve,
 
 //==================================================================================================
 
-//! Splits the pave blocks of the section curve which run from one of their ends along an edge
-//! lying on both faces, where the curve leaves the edge.
+//! Splits the pave blocks of the section curve which run from one of their ends, and not from
+//! the other, along an edge lying on both faces for most of their length, where the curve leaves
+//! the edge.
 //! At a tangency of the faces two branches of the intersection meet, and the intersection can
 //! continue a branch crossing the faces along a boundary edge lying on both faces. A block is
 //! classified by its middle point, so such a block is either rejected as a whole, losing the
@@ -757,6 +758,8 @@ void splitBlocksRunningAlongEdges(
   const int                            aNbSpanSamples    = 4;
   const int                            aNbUniformSamples = 100;
   const int                            aMaxBisections    = 60;
+  // Part of the block's length that the curve must run along the edges for the block to be split
+  const double aMinRunRatio = 0.75;
 
   // Parameters of the splits and the distances from them to the edges
   NCollection_List<double> aSplitParameters;
@@ -821,7 +824,11 @@ void splitBlocksRunningAlongEdges(
     aSamples.Append(aT2);
 
     // From each end of the block lying on the edges, find where the curve leaves them.
-    const int aNbSamples = aSamples.Length();
+    double    aBlockLength = -1.0;
+    const int aNbSamples   = aSamples.Length();
+    bool      hasRun[2]    = {false, false};
+    bool      isSplit[2]   = {false, false};
+    double    aTSplit[2] = {0.0, 0.0}, aDistSplit[2] = {0.0, 0.0};
     for (int anEnd = 0; anEnd < 2; ++anEnd)
     {
       const int aStep       = anEnd == 0 ? 1 : -1;
@@ -876,11 +883,19 @@ void splitBlocksRunningAlongEdges(
         }
       }
 
-      // Skip a run not reaching the next sample, where the curve only touches the edges at the
-      // end of the block, and a split inside the tolerance of an end vertex of the block.
+      // Split only a block mostly on the edges, which is lost or makes an edge overlapping them.
+      // A shorter run is where the curve touches the edges or keeps close to them. Skip also a
+      // split inside the tolerance of an end vertex of the block.
       const gp_Pnt aSplitPnt = aCurveAdaptor.Value(aTOn);
       const double aTolSplit = std::max(aTolR3D, aDistanceOn);
-      bool         isSkipped = anOff == aFirst + aStep;
+      if (aBlockLength < 0.0)
+      {
+        aBlockLength = GCPnts_AbscissaPoint::Length(aCurveAdaptor, aT1, aT2);
+      }
+      const double aRunLength = GCPnts_AbscissaPoint::Length(aCurveAdaptor,
+                                                             std::min(aSamples(aFirst), aTOn),
+                                                             std::max(aSamples(aFirst), aTOn));
+      bool         isSkipped  = aRunLength < aMinRunRatio * aBlockLength;
       for (const int nV : {nV1, nV2})
       {
         const TopoDS_Vertex& aV = TopoDS::Vertex(theDS->Shape(nV));
@@ -888,10 +903,24 @@ void splitBlocksRunningAlongEdges(
           isSkipped
           || aSplitPnt.Distance(BRep_Tool::Pnt(aV)) <= BRep_Tool::Tolerance(aV) + aTolSplit;
       }
-      if (!isSkipped)
+      hasRun[anEnd]     = true;
+      isSplit[anEnd]    = !isSkipped;
+      aTSplit[anEnd]    = aTOn;
+      aDistSplit[anEnd] = aDistanceOn;
+    }
+
+    // A block running along the edges from both ends is on them, or near them as where the curve
+    // turns back along them or its approximation deviates from them: it is left as it is.
+    if (hasRun[0] && hasRun[1])
+    {
+      continue;
+    }
+    for (int anEnd = 0; anEnd < 2; ++anEnd)
+    {
+      if (isSplit[anEnd])
       {
-        aSplitParameters.Append(aTOn);
-        aSplitDistances.Append(aDistanceOn);
+        aSplitParameters.Append(aTSplit[anEnd]);
+        aSplitDistances.Append(aDistSplit[anEnd]);
       }
     }
   }

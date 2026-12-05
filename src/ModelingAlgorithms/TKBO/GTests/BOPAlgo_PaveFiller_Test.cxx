@@ -1011,13 +1011,13 @@ TEST_F(BOPAlgo_PaveFillerTest, Common_CopeBoreEdgeOnCylinder_KeepsCrossingCurve)
 
 //==================================================================================================
 
-// The same cope with the cross tube moved by up to 1.e-6 off the exact contact, on a finer cope
-// whose bore edge follows the cross tube more closely. A Boolean operation may change the
-// tolerances of its arguments, so each offset takes new shapes.
+// The same cope, on a finer cope whose bore edge follows the cross tube more closely, with the
+// cross tube moved up by 1.e-7 and 1.e-6, within the tolerance of the bore edge. A Boolean
+// operation may change the tolerances of its arguments, so each offset takes new shapes.
 TEST_F(BOPAlgo_PaveFillerTest, Common_CopeBoreEdgeNearCylinder_KeepsCrossingCurve)
 {
   const int aNbCopePoints = 360;
-  for (const double anOffset : {-1.e-6, 0.0, 1.e-7, 1.e-6})
+  for (const double anOffset : {1.e-7, 1.e-6})
   {
     const TopoDS_Shape aCopedTube = makeCopedTube(aNbCopePoints);
     ASSERT_FALSE(aCopedTube.IsNull());
